@@ -20,26 +20,34 @@ import (
 func Init() {
 	var cfg struct {
 		Mod struct {
-			Listen     string `yaml:"listen"`
-			Username   string `yaml:"username"`
-			Password   string `yaml:"password"`
-			BasePath   string `yaml:"base_path"`
-			StaticDir  string `yaml:"static_dir"`
-			Origin     string `yaml:"origin"`
-			TLSListen  string `yaml:"tls_listen"`
-			TLSCert    string `yaml:"tls_cert"`
-			TLSKey     string `yaml:"tls_key"`
-			UnixListen string `yaml:"unix_listen"`
+			Listeners  []struct {
+				Type     string `yaml:"type"`
+				Address  string `yaml:"address"`
+				CertFile string `yaml:"cert_file,omitempty"`
+				KeyFile  string `yaml:"key_file,omitempty"`
+			} `yaml:"listeners"`
+			Username  string `yaml:"username"`
+			Password  string `yaml:"password"`
+			BasePath  string `yaml:"base_path"`
+			StaticDir string `yaml:"static_dir"`
+			Origin    string `yaml:"origin"`
 		} `yaml:"api"`
 	}
 
 	// default config
-	cfg.Mod.Listen = ":1984"
+	cfg.Mod.Listeners = []struct {
+		Type     string `yaml:"type"`
+		Address  string `yaml:"address"`
+		CertFile string `yaml:"cert_file,omitempty"`
+		KeyFile  string `yaml:"key_file,omitempty"`
+	}{
+		{Type: "tcp", Address: ":1984"},
+	}
 
 	// load config from YAML
 	app.LoadConfig(&cfg)
 
-	if cfg.Mod.Listen == "" && cfg.Mod.UnixListen == "" && cfg.Mod.TLSListen == "" {
+	if len(cfg.Mod.Listeners) == 0 {
 		return
 	}
 
@@ -68,20 +76,20 @@ func Init() {
 		Handler = middlewareLog(Handler) // 1st
 	}
 
-	if cfg.Mod.Listen != "" {
-		_, port, _ := net.SplitHostPort(cfg.Mod.Listen)
-		Port, _ = strconv.Atoi(port)
-		go listen("tcp", cfg.Mod.Listen)
-	}
-
-	if cfg.Mod.UnixListen != "" {
-		_ = syscall.Unlink(cfg.Mod.UnixListen)
-		go listen("unix", cfg.Mod.UnixListen)
-	}
-
-	// Initialize the HTTPS server
-	if cfg.Mod.TLSListen != "" && cfg.Mod.TLSCert != "" && cfg.Mod.TLSKey != "" {
-		go tlsListen("tcp", cfg.Mod.TLSListen, cfg.Mod.TLSCert, cfg.Mod.TLSKey)
+	for _, listener := range cfg.Mod.Listeners {
+		switch listener.Type {
+		case "tcp":
+		    _, port, _ := net.SplitHostPort(listener.Address)
+		    Port, _ = strconv.Atoi(port)
+			go listen("tcp", listener.Address)
+		case "unix":
+			_ = syscall.Unlink(listener.Address)
+			go listen("unix", listener.Address)
+		case "tls":
+			if listener.CertFile != "" && listener.KeyFile != "" {
+				go tlsListen("tcp", listener.Address, listener.CertFile, listener.KeyFile)
+			}
+		}
 	}
 }
 
@@ -282,8 +290,8 @@ type Source struct {
 	ID       string `json:"id,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Info     string `json:"info,omitempty"`
-	URL      string `json:"url,omitempty"`
-	Location string `json:"location,omitempty"`
+	URL      string `json:"URL"`
+    Location string `json:"location,omitempty"`
 }
 
 func ResponseSources(w http.ResponseWriter, sources []*Source) {
