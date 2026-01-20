@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,17 +21,19 @@ import (
 func Init() {
 	var cfg struct {
 		Mod struct {
-			Listeners  []struct {
+			Listeners []struct {
 				Type     string `yaml:"type"`
 				Address  string `yaml:"address"`
 				CertFile string `yaml:"cert_file,omitempty"`
 				KeyFile  string `yaml:"key_file,omitempty"`
 			} `yaml:"listeners"`
-			Username  string `yaml:"username"`
-			Password  string `yaml:"password"`
-			BasePath  string `yaml:"base_path"`
-			StaticDir string `yaml:"static_dir"`
-			Origin    string `yaml:"origin"`
+			Username   string   `yaml:"username"`
+			Password   string   `yaml:"password"`
+			LocalAuth  bool     `yaml:"local_auth"`
+			BasePath   string   `yaml:"base_path"`
+			StaticDir  string   `yaml:"static_dir"`
+			Origin     string   `yaml:"origin"`
+			AllowPaths []string `yaml:"allow_paths"`
 		} `yaml:"api"`
 	}
 
@@ -51,6 +54,7 @@ func Init() {
 		return
 	}
 
+	allowPaths = cfg.Mod.AllowPaths
 	basePath = cfg.Mod.BasePath
 	log = app.GetLogger("api")
 
@@ -69,7 +73,7 @@ func Init() {
 	}
 
 	if cfg.Mod.Username != "" {
-		Handler = middlewareAuth(cfg.Mod.Username, cfg.Mod.Password, Handler) // 2nd
+		Handler = middlewareAuth(cfg.Mod.Username, cfg.Mod.Password, cfg.Mod.LocalAuth, Handler) // 2nd
 	}
 
 	if log.Trace().Enabled() {
@@ -79,8 +83,8 @@ func Init() {
 	for _, listener := range cfg.Mod.Listeners {
 		switch listener.Type {
 		case "tcp":
-		    _, port, _ := net.SplitHostPort(listener.Address)
-		    Port, _ = strconv.Atoi(port)
+			_, port, _ := net.SplitHostPort(listener.Address)
+			Port, _ = strconv.Atoi(port)
 			go listen("tcp", listener.Address)
 		case "unix":
 			_ = syscall.Unlink(listener.Address)
@@ -104,7 +108,7 @@ func listen(network, address string) {
 
 	server := http.Server{
 		Handler:           Handler,
-		ReadHeaderTimeout: 5 * time.Second, // Example: Set to 5 seconds
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err = server.Serve(ln); err != nil {
 		log.Fatal().Err(err).Msg("[api] serve")
@@ -160,6 +164,10 @@ func HandleFunc(pattern string, handler http.HandlerFunc) {
 	if len(pattern) == 0 || pattern[0] != '/' {
 		pattern = basePath + "/" + pattern
 	}
+	if allowPaths != nil && !slices.Contains(allowPaths, pattern) {
+		log.Trace().Str("path", pattern).Msg("[api] ignore path not in allow_paths")
+		return
+	}
 	log.Trace().Str("path", pattern).Msg("[api] register path")
 	http.HandleFunc(pattern, handler)
 }
@@ -193,6 +201,7 @@ func Response(w http.ResponseWriter, body any, contentType string) {
 
 const StreamNotFound = "stream not found"
 
+var allowPaths []string
 var basePath string
 var log zerolog.Logger
 
@@ -203,9 +212,13 @@ func middlewareLog(next http.Handler) http.Handler {
 	})
 }
 
-func middlewareAuth(username, password string, next http.Handler) http.Handler {
+func isLoopback(remoteAddr string) bool {
+	return strings.HasPrefix(remoteAddr, "127.") || strings.HasPrefix(remoteAddr, "[::1]") || remoteAddr == "@"
+}
+
+func middlewareAuth(username, password string, localAuth bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.RemoteAddr, "127.") && !strings.HasPrefix(r.RemoteAddr, "[::1]") && r.RemoteAddr != "@" {
+		if localAuth || !isLoopback(r.RemoteAddr) {
 			user, pass, ok := r.BasicAuth()
 			if !ok || user != username || pass != password {
 				w.Header().Set("Www-Authenticate", `Basic realm="go2rtc"`)
@@ -291,7 +304,7 @@ type Source struct {
 	Name     string `json:"name,omitempty"`
 	Info     string `json:"info,omitempty"`
 	URL      string `json:"URL"`
-    Location string `json:"location,omitempty"`
+	Location string `json:"location,omitempty"`
 }
 
 func ResponseSources(w http.ResponseWriter, sources []*Source) {
